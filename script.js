@@ -1,7 +1,7 @@
 // ==========================================
 // 1. SUPABASE CONFIG (7ott l'keys dyalek hna)
 // ==========================================
-const SUPABASE_URL = 'https://YOUR-PROJECT-ID.supabase.co';
+const SUPABASE_URL = 'https://lneudxjlsdphbpbbtdvn.supabase.co/rest/v1/';
 const SUPABASE_ANON_KEY = 'sb_publishable_mOzC0VYghTZE98BCZRniJQ_wLVxMiLK';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
