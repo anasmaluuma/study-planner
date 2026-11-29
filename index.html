@@ -19,7 +19,37 @@
         </defs>
     </svg>
 
-    <div class="container">
+    <!-- AUTH SCREEN (Shown when logged out) -->
+    <div class="auth-wrapper" id="authView">
+        <div class="auth-card">
+            <h1>Study Planner</h1>
+            <p class="auth-sub">Sign in to sync your timetable, notes &amp; progress</p>
+
+            <div class="auth-tabs">
+                <button type="button" class="active" id="tabLogin">Log In</button>
+                <button type="button" id="tabSignup">Sign Up</button>
+            </div>
+
+            <form id="authForm">
+                <input type="email" id="authEmail" placeholder="Email address" required>
+                <input type="password" id="authPassword" placeholder="Password (min 6 chars)" minlength="6" required>
+                <button type="submit" id="authSubmitBtn">Log In</button>
+            </form>
+
+            <div class="auth-msg" id="authMsg"></div>
+        </div>
+    </div>
+
+    <!-- MAIN APP (Shown when logged in) -->
+    <div class="container" id="appView" hidden>
+        <div class="user-bar">
+            <span id="userEmailLabel"></span>
+            <div class="user-actions">
+                <span class="sync-badge" id="syncStatus">Saved</span>
+                <button type="button" class="logout-btn" id="logoutBtn">Log Out</button>
+            </div>
+        </div>
+
         <div class="header">
             <h1>Study Planner</h1>
             <p>Countdown to Exam Day</p>
@@ -196,6 +226,7 @@
         </div>
     </div>
 
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="script.js"></script>
 </body>
 

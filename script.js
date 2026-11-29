@@ -1,12 +1,189 @@
-function loadExamDate() {
-    try {
-        const v = localStorage.getItem('examDate');
-        if (!v) return null;
-        const [y, m, d] = v.split('-').map(Number);
-        return new Date(y, m - 1, d);
-    } catch { return null; }
+// ==========================================
+// 1. SUPABASE CONFIG (7ott l'keys dyalek hna)
+// ==========================================
+const SUPABASE_URL = 'https://YOUR-PROJECT-ID.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_mOzC0VYghTZE98BCZRniJQ_wLVxMiLK';
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+let currentUser = null;
+let authMode = 'login'; // 'login' | 'signup'
+let syncTimer = null;
+
+// ==========================================
+// 2. AUTH UI & HANDLERS
+// ==========================================
+const authView = document.getElementById('authView');
+const appView = document.getElementById('appView');
+const authMsg = document.getElementById('authMsg');
+const tabLogin = document.getElementById('tabLogin');
+const tabSignup = document.getElementById('tabSignup');
+const authSubmitBtn = document.getElementById('authSubmitBtn');
+
+function setAuthMode(mode) {
+    authMode = mode;
+    tabLogin.classList.toggle('active', mode === 'login');
+    tabSignup.classList.toggle('active', mode === 'signup');
+    authSubmitBtn.textContent = mode === 'login' ? 'Log In' : 'Create Account';
+    authMsg.textContent = '';
+    authMsg.classList.remove('ok');
 }
-let EXAM_DATE = loadExamDate();
+
+tabLogin.addEventListener('click', () => setAuthMode('login'));
+tabSignup.addEventListener('click', () => setAuthMode('signup'));
+
+document.getElementById('authForm').addEventListener('submit', async(e) => {
+    e.preventDefault();
+    const email = document.getElementById('authEmail').value.trim();
+    const password = document.getElementById('authPassword').value;
+    authSubmitBtn.disabled = true;
+    authMsg.textContent = 'Please wait...';
+    authMsg.classList.remove('ok');
+
+    try {
+        if (authMode === 'signup') {
+            const { data, error } = await sb.auth.signUp({ email, password });
+            if (error) throw error;
+            if (!data.session) {
+                authMsg.classList.add('ok');
+                authMsg.textContent = 'Account created! Check your email to confirm, then log in.';
+            }
+        } else {
+            const { error } = await sb.auth.signInWithPassword({ email, password });
+            if (error) throw error;
+        }
+    } catch (err) {
+        authMsg.textContent = err.message || 'Authentication error';
+    } finally {
+        authSubmitBtn.disabled = false;
+    }
+});
+
+document.getElementById('logoutBtn').addEventListener('click', async() => {
+    pausePomo();
+    stopSound();
+    await sb.auth.signOut();
+});
+
+// ==========================================
+// 3. CLOUD SYNC (SUPABASE DATABASE)
+// ==========================================
+function setSyncText(txt) {
+    const el = document.getElementById('syncStatus');
+    if (el) el.textContent = txt;
+}
+
+function scheduleCloudSave() {
+    if (!currentUser) return;
+    setSyncText('Saving...');
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(saveAllToCloud, 600);
+}
+
+async function saveAllToCloud() {
+    if (!currentUser) return;
+    const examVal = document.getElementById('examInput').value || null;
+    const pomoData = { count: pomo.count, today: pomo.today, date: getTodayStr() };
+    const pomoSettings = {
+        focus: POMO_TIMES.focus / 60,
+        short: POMO_TIMES.short / 60,
+        long: POMO_TIMES.long / 60,
+        auto: pomo.auto
+    };
+
+    const { error } = await sb.from('user_planner_data').upsert({
+        user_id: currentUser.id,
+        exam_date: examVal,
+        planner_state: state,
+        pomo_data: pomoData,
+        pomo_settings: pomoSettings,
+        notes: notes,
+        updated_at: new Date().toISOString()
+    });
+
+    setSyncText(error ? 'Sync error' : 'Saved');
+}
+
+async function loadUserFromCloud(user) {
+    currentUser = user;
+    document.getElementById('userEmailLabel').textContent = user.email;
+    authView.hidden = true;
+    appView.hidden = false;
+    setSyncText('Loading...');
+
+    const { data, error } = await sb
+        .from('user_planner_data')
+        .select('*')
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+    if (!error && data) {
+        // Exam date
+        const examInput = document.getElementById('examInput');
+        examInput.value = data.exam_date || '';
+        EXAM_DATE = parseExamDateStr(data.exam_date);
+
+        // Planner state
+        state = data.planner_state && data.planner_state.sessions ? data.planner_state : { subjects: {}, sessions: [] };
+        if (!state.subjects) state.subjects = {};
+
+        // Pomo
+        const pd = data.pomo_data || {};
+        pomo.count = pd.count || 0;
+        pomo.today = pd.date === getTodayStr() ? (pd.today || 0) : 0;
+
+        const st = data.pomo_settings || {};
+        POMO_TIMES.focus = (st.focus || 25) * 60;
+        POMO_TIMES.short = (st.short || 5) * 60;
+        POMO_TIMES.long = (st.long || 15) * 60;
+        pomo.auto = !!st.auto;
+
+        document.getElementById('setFocus').value = POMO_TIMES.focus / 60;
+        document.getElementById('setShort').value = POMO_TIMES.short / 60;
+        document.getElementById('setLong').value = POMO_TIMES.long / 60;
+        document.getElementById('setAuto').checked = pomo.auto;
+
+        // Notes
+        notes = Array.isArray(data.notes) ? data.notes : [];
+        activeNote = notes.length ? notes[0].id : null;
+    } else {
+        // New user: give default seed sessions & save first record
+        document.getElementById('examInput').value = '';
+        EXAM_DATE = null;
+        state = { subjects: {}, sessions: createSeedData() };
+        pomo.count = 0;
+        pomo.today = 0;
+        notes = [];
+        activeNote = null;
+        await saveAllToCloud();
+    }
+
+    switchPomoMode('focus');
+    render();
+    renderNotes();
+    updateCountdown();
+    setSyncText('Saved');
+}
+
+sb.auth.onAuthStateChange((_event, session) => {
+    if (session && session.user) {
+        loadUserFromCloud(session.user);
+    } else {
+        currentUser = null;
+        appView.hidden = true;
+        authView.hidden = false;
+    }
+});
+
+// ==========================================
+// 4. EXAM DATE & PLANNER STATE
+// ==========================================
+function parseExamDateStr(v) {
+    if (!v) return null;
+    const [y, m, d] = v.split('-').map(Number);
+    return new Date(y, m - 1, d);
+}
+
+let EXAM_DATE = null;
 
 function examDiff() {
     return EXAM_DATE ? EXAM_DATE.getTime() - Date.now() : 0;
@@ -17,13 +194,12 @@ function updateExamLabel() {
         `Exam: ${EXAM_DATE.toDateString()} (${getDaysRemaining()} days away)` :
         'Pick your exam date below to start the countdown';
 }
+
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const DAY_KEYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
 let state = { subjects: {}, sessions: [] };
-const STORAGE_KEY = 'studyPlannerData';
 
-// Modules S5 (SIIA 2026-2027) : [nom, jour du cours, heures]
 const DEFAULT_MODULES = [
     ['Apprentissage Automatique', 'monday', 2],
     ['Base de Données NoSQL', 'monday', 1.5],
@@ -38,24 +214,8 @@ function createSeedData() {
     return DEFAULT_MODULES.map(([subject, day, hours]) => ({ subject, hours, day, done: false }));
 }
 
-function loadState() {
-    try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (raw) {
-            state = JSON.parse(raw);
-            if (!state.subjects) state.subjects = {};
-            if (!state.sessions) state.sessions = [];
-        } else {
-            state.sessions = createSeedData();
-            saveState();
-        }
-    } catch {
-        state = { subjects: {}, sessions: [] };
-    }
-}
-
 function saveState() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    scheduleCloudSave();
 }
 
 function getDaysRemaining() {
@@ -75,7 +235,9 @@ function updateCountdown() {
     document.getElementById('seconds').textContent = Math.floor((diff % (1000 * 60)) / 1000);
 }
 
-// --- Pomodoro ---
+// ==========================================
+// 5. POMODORO
+// ==========================================
 const POMO_TIMES = { focus: 25 * 60, short: 5 * 60, long: 15 * 60 };
 const LONG_EVERY = 4;
 const MODE_LABELS = { focus: 'Focus', short: 'Short Break', long: 'Long Break' };
@@ -86,25 +248,8 @@ function getTodayStr() {
     return new Date().toDateString();
 }
 
-function loadPomo() {
-    try {
-        const d = JSON.parse(localStorage.getItem('pomoData') || '{}');
-        pomo.count = d.count || 0;
-        pomo.today = d.date === getTodayStr() ? (d.today || 0) : 0;
-        const st = JSON.parse(localStorage.getItem('pomoSettings') || '{}');
-        POMO_TIMES.focus = (st.focus || 25) * 60;
-        POMO_TIMES.short = (st.short || 5) * 60;
-        POMO_TIMES.long = (st.long || 15) * 60;
-        pomo.auto = !!st.auto;
-    } catch {}
-    document.getElementById('setFocus').value = POMO_TIMES.focus / 60;
-    document.getElementById('setShort').value = POMO_TIMES.short / 60;
-    document.getElementById('setLong').value = POMO_TIMES.long / 60;
-    document.getElementById('setAuto').checked = pomo.auto;
-}
-
 function savePomo() {
-    localStorage.setItem('pomoData', JSON.stringify({ count: pomo.count, today: pomo.today, date: getTodayStr() }));
+    scheduleCloudSave();
 }
 
 function readPomoSettings() {
@@ -113,7 +258,7 @@ function readPomoSettings() {
     POMO_TIMES.short = n('setShort', 5) * 60;
     POMO_TIMES.long = n('setLong', 15) * 60;
     pomo.auto = document.getElementById('setAuto').checked;
-    localStorage.setItem('pomoSettings', JSON.stringify({ focus: POMO_TIMES.focus / 60, short: POMO_TIMES.short / 60, long: POMO_TIMES.long / 60, auto: pomo.auto }));
+    scheduleCloudSave();
     if (!pomo.running) switchPomoMode(pomo.mode);
 }
 
@@ -223,10 +368,11 @@ document.getElementById('resetPomoBtn').addEventListener('click', () => {
     document.getElementById(id).addEventListener('change', readPomoSettings);
 });
 
-loadPomo();
 switchPomoMode('focus');
 
-// --- Soundscape ---
+// ==========================================
+// 6. SOUNDSCAPE
+// ==========================================
 const SOUNDS = [
     { id: 'rain', icon: '🌧', name: 'Rain' },
     { id: 'storm', icon: '⛈', name: 'Storm' },
@@ -449,7 +595,9 @@ document.getElementById('soundVolume').addEventListener('input', (e) => {
 
 renderSounds();
 
-// --- Planner ---
+// ==========================================
+// 7. PLANNER RENDER & EVENTS
+// ==========================================
 function render() {
     const subjectList = document.getElementById('subjectList');
     const scheduleList = document.getElementById('scheduleList');
@@ -587,36 +735,31 @@ document.getElementById('addSessionBtn').addEventListener('click', () => {
 
 document.getElementById('resetBtn').addEventListener('click', () => {
     if (confirm('Delete all study data?')) {
-        localStorage.removeItem(STORAGE_KEY);
         state = { subjects: {}, sessions: [] };
+        saveState();
         render();
     }
 });
 
-loadState();
-render();
-updateCountdown();
 setInterval(updateCountdown, 1000);
 
-// --- Exam date picker ---
 const examInput = document.getElementById('examInput');
-examInput.value = localStorage.getItem('examDate') || '';
 examInput.addEventListener('change', () => {
-    if (examInput.value) localStorage.setItem('examDate', examInput.value);
-    else localStorage.removeItem('examDate');
-    EXAM_DATE = loadExamDate();
+    EXAM_DATE = parseExamDateStr(examInput.value);
     updateExamLabel();
     updateCountdown();
+    scheduleCloudSave();
 });
 
-// Enter key adds a session
 ['sessionSubject', 'sessionHours'].forEach(id => {
     document.getElementById(id).addEventListener('keydown', e => {
         if (e.key === 'Enter') document.getElementById('addSessionBtn').click();
     });
 });
 
-// --- Music player ---
+// ==========================================
+// 8. MUSIC PLAYER
+// ==========================================
 const audioEl = document.getElementById('audioEl');
 let tracks = [];
 let trackIdx = -1;
@@ -713,17 +856,14 @@ document.getElementById('musicSeek').addEventListener('input', e => {
 document.getElementById('musicVol').addEventListener('input', e => { audioEl.volume = e.target.value / 100; });
 audioEl.volume = 0.7;
 
-// --- Notes ---
+// ==========================================
+// 9. NOTES
+// ==========================================
 let notes = [];
 let activeNote = null;
 
-function loadNotes() {
-    try { notes = JSON.parse(localStorage.getItem('studyNotes') || '[]'); } catch { notes = []; }
-    if (notes.length) activeNote = notes[0].id;
-}
-
 function saveNotes() {
-    localStorage.setItem('studyNotes', JSON.stringify(notes));
+    scheduleCloudSave();
 }
 
 function renderNotes() {
@@ -765,5 +905,4 @@ document.getElementById('noteBody').addEventListener('input', e => {
     if (cur) { cur.body = e.target.value; saveNotes(); }
 });
 
-loadNotes();
 renderNotes();
